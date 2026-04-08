@@ -1,10 +1,9 @@
 module Main exposing (main)
 
 import Cli exposing (Env)
-import Elm.Parser as Parser
-import Elm.Syntax.File
+import ElmSyntaxParserLenient
+import ElmSyntaxPrint
 import Fs exposing (FsError(..))
-import Json.Encode as Encode
 import Task
 
 
@@ -14,7 +13,11 @@ type Model
 
 
 type Msg
-    = FileRead (Result Fs.FsError String)
+    = FileRead Path (Result Fs.FsError String)
+
+
+type alias Path =
+    String
 
 
 init : Env -> ( Model, Cmd Msg )
@@ -24,33 +27,41 @@ init env =
             ( Done, Cli.println env.stderr (helpText env.programName) )
 
         Ok fs ->
+            let
+                filePath : String
+                filePath =
+                    "src/Main.elm"
+            in
             ( Running { env = env }
-            , Task.attempt FileRead (Fs.readTextFile fs "src/Main.elm")
+            , Task.attempt (FileRead filePath) (Fs.readTextFile fs filePath)
             )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case ( msg, model ) of
-        ( FileRead (Ok source), Running { env } ) ->
-            let
-                json : String
-                json =
-                    case Parser.parseToFile source of
-                        Ok ast ->
-                            ast |> Elm.Syntax.File.encode |> Encode.encode 0
+        ( FileRead filePath (Ok source), Running { env } ) ->
+            case ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source of
+                Just ast ->
+                    ( Done
+                    , Cmd.batch
+                        [ ast
+                            |> ElmSyntaxPrint.module_
+                            |> ElmSyntaxPrint.toString
+                            |> Cli.println env.stdout
+                        , Cli.exit 0
+                        ]
+                    )
 
-                        Err _ ->
-                            "ERROR"
-            in
-            ( Done
-            , Cmd.batch
-                [ Cli.println env.stdout json
-                , Cli.exit 0
-                ]
-            )
+                Nothing ->
+                    ( Done
+                    , Cmd.batch
+                        [ Cli.println env.stderr ("Parsing error for " ++ filePath)
+                        , Cli.exit 1
+                        ]
+                    )
 
-        ( FileRead (Err err), Running { env } ) ->
+        ( FileRead _ (Err err), Running { env } ) ->
             ( Done
             , Cmd.batch
                 [ Cli.println env.stderr (errorToString err)
