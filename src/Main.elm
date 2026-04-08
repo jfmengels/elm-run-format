@@ -118,6 +118,10 @@ reformatInputs fs inputsAndOutput =
                                     Just source ->
                                         case output of
                                             Nothing ->
+                                                let
+                                                    _ =
+                                                        Debug.log "TO STDOUT" output
+                                                in
                                                 Debug.todo "Print newSource to stdout"
 
                                             Just outputFile ->
@@ -277,7 +281,14 @@ writeFile : FileSystem -> String -> String -> Task x Bool
 writeFile fs filePath source =
     Fs.writeTextFile fs filePath source
         -- TODO Print success after write
-        |> Task.map (\_ -> True)
+        |> Task.map
+            (\_ ->
+                let
+                    _ =
+                        Debug.log "Reformatted" filePath
+                in
+                True
+            )
         |> Task.onError (\_ -> Task.succeed False)
 
 
