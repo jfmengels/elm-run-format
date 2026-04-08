@@ -20,7 +20,7 @@ type alias Model =
 
 
 type Msg
-    = FileWasReformatted Path (Result String ())
+    = FileWasReformatted Bool
 
 
 type alias Path =
@@ -35,23 +35,36 @@ init env =
 
         Ok fs ->
             let
-                filePath : String
-                filePath =
-                    "src/Main.elm"
+                dir : String
+                dir =
+                    "src"
             in
             ( Running
                 { stdout = env.stdout
                 , fs = fs
                 }
-            , reformatFile fs filePath
-                |> Task.attempt (FileWasReformatted filePath)
+              -- TODO Use Fs.File instead of Fs.Any
+            , Fs.walkTree fs dir (Just "*.elm") Fs.Any
+                |> Task.onError (\_ -> Task.succeed ( [], [] ))
+                |> Task.andThen
+                    (\( files, _ ) ->
+                        files
+                            |> List.map (\file -> reformatFile fs (pathJoin dir file))
+                            |> Task.sequence
+                    )
+                |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
             )
 
 
-reformatFile : FileSystem -> String -> Task String ()
+pathJoin : Path -> Path -> Path
+pathJoin a b =
+    -- TODO Use utilities provided by elm-run
+    a ++ "/" ++ b
+
+
+reformatFile : FileSystem -> Path -> Task x Bool
 reformatFile fs filePath =
     Fs.readTextFile fs filePath
-        |> Task.mapError errorToString
         |> Task.andThen
             (\source ->
                 case ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source of
@@ -60,11 +73,15 @@ reformatFile fs filePath =
                             |> ElmSyntaxPrint.module_
                             |> ElmSyntaxPrint.toString
                             |> Fs.writeTextFile fs filePath
-                            |> Task.mapError errorToString
+                            -- TODO Print success after write
+                            |> Task.map (\_ -> True)
 
                     Nothing ->
-                        Task.fail ("Could not parse " ++ filePath)
+                        -- TODO Print error
+                        -- Cli.println ("Could not parse " ++ filePath)
+                        Task.succeed False
             )
+        |> Task.onError (\_ -> Task.succeed False)
 
 
 updateWrapper : Msg -> WrapperModel -> ( WrapperModel, Cmd Msg )
@@ -80,21 +97,16 @@ updateWrapper msg wrapperModel =
 
 
 update : Msg -> Model -> Cmd Msg
-update msg model =
+update msg _ =
     case msg of
-        FileWasReformatted filePath result ->
-            case result of
-                Ok () ->
-                    Cmd.batch
-                        [ Cli.println model.stdout (" - " ++ filePath)
-                        , Cli.exit 0
-                        ]
+        FileWasReformatted success ->
+            Cli.exit
+                (if success then
+                    0
 
-                Err err ->
-                    Cmd.batch
-                        [ Cli.println model.stdout err
-                        , Cli.exit 1
-                        ]
+                 else
+                    1
+                )
 
 
 errorToString : FsError -> String
