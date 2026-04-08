@@ -1,0 +1,8 @@
+node_modules/
+elm-stuff
+build/
+
+# Editors
+.idea/
+ElmjutsuDumMyM0DuL3.elm
+.vscode/
