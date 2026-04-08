@@ -1,6 +1,6 @@
 module Main exposing (main)
 
-import Capabilities exposing (Console)
+import Capabilities exposing (Console, Stdin)
 import Cli exposing (Env)
 import Cli.Option as Option
 import Cli.OptionsParser as OptionsParser exposing (with)
@@ -10,6 +10,7 @@ import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
 import Set
+import Stdin
 import Task exposing (Task)
 
 
@@ -78,7 +79,7 @@ init env =
                     )
 
                 Program.CustomMatch options ->
-                    case figureInputsAndOutput options of
+                    case figureInputsAndOutput env.stdin options of
                         Err error ->
                             ( Done, Cli.println env.stderr error )
 
@@ -114,8 +115,31 @@ reformatInputs fs inputsAndOutput =
                             |> Task.sequence
                     )
 
-        SingleInput record ->
-            Debug.todo "Single input"
+        SingleInput { input, output } ->
+            case input of
+                FromPath file ->
+                    reformatFile fs file
+                        |> Task.map List.singleton
+
+                FromStdin stdin ->
+                    Stdin.readAll stdin
+                        |> Task.map parseAndFormat
+                        |> Task.andThen
+                            (\maybeSource ->
+                                case maybeSource of
+                                    Nothing ->
+                                        Task.succeed False
+
+                                    Just source ->
+                                        case output of
+                                            Nothing ->
+                                                Debug.todo "Print newSource to stdout"
+
+                                            Just outputFile ->
+                                                writeFile fs outputFile source
+                            )
+                        |> Task.onError (\_ -> Task.succeed False)
+                        |> Task.map List.singleton
 
         FindElmJson ->
             Debug.todo "Find ElmJson"
@@ -136,19 +160,24 @@ type InputsAndOutput
 
 
 type Input
-    = FromStdin
+    = FromStdin Stdin
     | FromPath Path
 
 
-figureInputsAndOutput : CliOptions -> Result String InputsAndOutput
-figureInputsAndOutput options =
+figureInputsAndOutput : Maybe Stdin -> CliOptions -> Result String InputsAndOutput
+figureInputsAndOutput maybeStdin options =
     case options.output of
         Just _ ->
             let
                 input : Result String Input
                 input =
                     if options.readFromStdin then
-                        Ok FromStdin
+                        case maybeStdin of
+                            Just stdin ->
+                                Ok (FromStdin stdin)
+
+                            Nothing ->
+                                Err "Missing stdin permission."
 
                     else
                         case options.restArgs of
@@ -181,23 +210,39 @@ pathJoin a b =
 reformatFile : FileSystem -> Path -> Task x Bool
 reformatFile fs filePath =
     Fs.readTextFile fs filePath
-        |> Task.andThen
-            (\source ->
-                case ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source of
-                    Just ast ->
-                        ast
-                            |> ElmSyntaxPrint.module_
-                            |> ElmSyntaxPrint.toString
-                            |> Fs.writeTextFile fs filePath
-                            -- TODO Print success after write
-                            |> Task.map (\_ -> True)
-
-                    Nothing ->
-                        -- TODO Print error
-                        -- Cli.println ("Could not parse " ++ filePath)
-                        Task.succeed False
-            )
+        |> Task.andThen (\source -> parseAndWrite fs filePath source)
         |> Task.onError (\_ -> Task.succeed False)
+
+
+parseAndWrite : FileSystem -> Path -> String -> Task x Bool
+parseAndWrite fs filePath source =
+    case parseAndFormat source of
+        Just newSource ->
+            writeFile fs filePath newSource
+
+        Nothing ->
+            -- TODO Print error
+            -- Cli.println ("Could not parse " ++ filePath)
+            Task.succeed False
+
+
+writeFile : FileSystem -> String -> String -> Task x Bool
+writeFile fs filePath source =
+    Fs.writeTextFile fs filePath source
+        -- TODO Print success after write
+        |> Task.map (\_ -> True)
+        |> Task.onError (\_ -> Task.succeed False)
+
+
+parseAndFormat : String -> Maybe String
+parseAndFormat source =
+    ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source
+        |> Maybe.map
+            (\ast ->
+                ast
+                    |> ElmSyntaxPrint.module_
+                    |> ElmSyntaxPrint.toString
+            )
 
 
 updateWrapper : Msg -> WrapperModel -> ( WrapperModel, Cmd Msg )
