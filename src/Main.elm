@@ -9,6 +9,7 @@ import Cli.Program as Program
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
+import Json.Decode as Decode exposing (Decoder)
 import Set
 import Stdin
 import Task exposing (Task)
@@ -126,7 +127,45 @@ reformatInputs fs inputsAndOutput =
                         |> Task.map List.singleton
 
         FindElmJson ->
-            Debug.todo "Find ElmJson"
+            findElmJson fs
+                |> Task.andThen
+                    (\elmJsonPath ->
+                        Fs.readTextFile fs elmJsonPath
+                            |> Task.andThen
+                                (\elmJson ->
+                                    case Decode.decodeString (jsonDecoder elmJsonPath) elmJson of
+                                        Ok sourceDirectories ->
+                                            reformatMultipleInputs fs ("tests" :: sourceDirectories)
+
+                                        Err err ->
+                                            -- TODO Print error?
+                                            Task.succeed [ False ]
+                                )
+                    )
+                |> Task.onError (\_ -> Task.succeed [ False ])
+
+
+findElmJson : FileSystem -> Task x String
+findElmJson fs =
+    -- TODO
+    Task.succeed "../elm.json"
+
+
+jsonDecoder : Path -> Decoder (List Path)
+jsonDecoder filePath =
+    Decode.field "type" Decode.string
+        |> Decode.andThen
+            (\type_ ->
+                case type_ of
+                    "application" ->
+                        Decode.field "source-directories" (Decode.list Decode.string)
+
+                    "package" ->
+                        Decode.succeed [ "src" ]
+
+                    _ ->
+                        Decode.fail ("Unknown elm.json type: " ++ type_ ++ " in " ++ filePath)
+            )
 
 
 reformatMultipleInputs : FileSystem -> List Path -> Task x (List Bool)
@@ -182,7 +221,7 @@ figureInputsAndOutput maybeStdin options =
                                 Ok (FromStdin stdin)
 
                             Nothing ->
-                                Err "Missing stdin permission."
+                                Err "Missing stdin permission"
 
                     else
                         case options.restArgs of
@@ -190,7 +229,10 @@ figureInputsAndOutput maybeStdin options =
                                 Ok (FromPath path)
 
                             [] ->
-                                Err "Missing input file."
+                                Err "Missing input file"
+
+                            _ ->
+                                Err "Too many input files"
             in
             Result.map
                 (\input_ ->
