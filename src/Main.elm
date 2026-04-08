@@ -9,6 +9,7 @@ import Cli.Program as Program
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
+import Set
 import Task exposing (Task)
 
 
@@ -59,7 +60,7 @@ init : Env -> ( WrapperModel, Cmd Msg )
 init env =
     case Fs.require env of
         Err _ ->
-            ( Done, Cli.println env.stdout (helpText env.programName) )
+            ( Done, Cli.println env.stderr (helpText env.programName) )
 
         Ok fs ->
             case Program.run programConfig ("" :: "" :: env.args) "1.0.0" Program.WithoutColor of
@@ -76,27 +77,99 @@ init env =
                         ]
                     )
 
-                Program.CustomMatch match ->
-                    let
-                        dir : String
-                        dir =
-                            "src"
-                    in
-                    ( Running
-                        { stdout = env.stdout
-                        , fs = fs
-                        }
-                      -- TODO Use Fs.File instead of Fs.Any
-                    , Fs.walkTree fs dir (Just "*.elm") Fs.Any
-                        |> Task.onError (\_ -> Task.succeed ( [], [] ))
-                        |> Task.andThen
-                            (\( files, _ ) ->
-                                files
-                                    |> List.map (\file -> reformatFile fs (pathJoin dir file))
-                                    |> Task.sequence
+                Program.CustomMatch options ->
+                    case figureInputsAndOutput options of
+                        Err error ->
+                            ( Done, Cli.println env.stderr error )
+
+                        Ok inputsAndOutput ->
+                            ( Running
+                                { stdout = env.stdout
+                                , fs = fs
+                                }
+                            , reformatInputs fs inputsAndOutput
+                                |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
                             )
-                        |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
+
+
+reformatInputs : FileSystem -> InputsAndOutput -> Task x (List Bool)
+reformatInputs fs inputsAndOutput =
+    case inputsAndOutput of
+        MultipleInputs paths ->
+            paths
+                |> List.map
+                    (\path ->
+                        if String.endsWith ".elm" path then
+                            Task.succeed [ path ]
+
+                        else
+                            findAllElmFiles fs path
                     )
+                |> Task.sequence
+                |> Task.map (List.concat >> Set.fromList >> Set.toList)
+                |> Task.andThen
+                    (\files ->
+                        files
+                            |> List.map (\file -> reformatFile fs file)
+                            |> Task.sequence
+                    )
+
+        SingleInput record ->
+            Debug.todo "Single input"
+
+        FindElmJson ->
+            Debug.todo "Find ElmJson"
+
+
+findAllElmFiles : FileSystem -> String -> Task x (List String)
+findAllElmFiles fs dir =
+    Fs.walkTree fs dir (Just "*.elm") Fs.Any
+        -- TODO Remove String.dropLeft when Fs.walkTree changes
+        |> Task.map (\( paths, _ ) -> List.map (\p -> pathJoin dir (String.dropLeft 2 p)) paths)
+        |> Task.onError (\_ -> Task.succeed [])
+
+
+type InputsAndOutput
+    = SingleInput { input : Input, output : Maybe Path }
+    | MultipleInputs (List Path)
+    | FindElmJson
+
+
+type Input
+    = FromStdin
+    | FromPath Path
+
+
+figureInputsAndOutput : CliOptions -> Result String InputsAndOutput
+figureInputsAndOutput options =
+    case options.output of
+        Just _ ->
+            let
+                input : Result String Input
+                input =
+                    if options.readFromStdin then
+                        Ok FromStdin
+
+                    else
+                        case options.restArgs of
+                            [ path ] ->
+                                Ok (FromPath path)
+
+                            [] ->
+                                Err "Missing input file."
+            in
+            Result.map
+                (\input_ ->
+                    SingleInput { input = input_, output = options.output }
+                )
+                input
+
+        Nothing ->
+            if List.isEmpty options.restArgs then
+                Ok FindElmJson
+
+            else
+                Ok (MultipleInputs options.restArgs)
 
 
 pathJoin : Path -> Path -> Path
