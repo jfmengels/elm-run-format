@@ -2,6 +2,10 @@ module Main exposing (main)
 
 import Capabilities exposing (Console)
 import Cli exposing (Env)
+import Cli.Option as Option
+import Cli.OptionsParser as OptionsParser exposing (with)
+import Cli.OptionsParser.BuilderState as BuilderState
+import Cli.Program as Program
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
@@ -27,6 +31,30 @@ type alias Path =
     String
 
 
+type alias CliOptions =
+    { output : Maybe String
+    , validate : Bool
+    , readFromStdin : Bool
+    , restArgs : List String
+    }
+
+
+programConfig : Program.Config CliOptions
+programConfig =
+    Program.config
+        |> Program.add optionsParser
+
+
+optionsParser : OptionsParser.OptionsParser CliOptions BuilderState.NoMoreOptions
+optionsParser =
+    OptionsParser.build CliOptions
+        |> with (Option.optionalKeywordArg "output")
+        |> with (Option.flag "validate")
+        |> with (Option.flag "stdin")
+        |> OptionsParser.withRestArgs
+            (Option.restArgs "rest args")
+
+
 init : Env -> ( WrapperModel, Cmd Msg )
 init env =
     case Fs.require env of
@@ -34,26 +62,41 @@ init env =
             ( Done, Cli.println env.stdout (helpText env.programName) )
 
         Ok fs ->
-            let
-                dir : String
-                dir =
-                    "src"
-            in
-            ( Running
-                { stdout = env.stdout
-                , fs = fs
-                }
-              -- TODO Use Fs.File instead of Fs.Any
-            , Fs.walkTree fs dir (Just "*.elm") Fs.Any
-                |> Task.onError (\_ -> Task.succeed ( [], [] ))
-                |> Task.andThen
-                    (\( files, _ ) ->
-                        files
-                            |> List.map (\file -> reformatFile fs (pathJoin dir file))
-                            |> Task.sequence
+            case Program.run programConfig ("" :: "" :: env.args) "1.0.0" Program.WithoutColor of
+                Program.SystemMessage exit message ->
+                    ( Done
+                    , Cmd.batch
+                        [ Cli.println env.stdout message
+                        , case exit of
+                            Program.Success ->
+                                Cli.exit 0
+
+                            Program.Failure ->
+                                Cli.exit 1
+                        ]
                     )
-                |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
-            )
+
+                Program.CustomMatch match ->
+                    let
+                        dir : String
+                        dir =
+                            "src"
+                    in
+                    ( Running
+                        { stdout = env.stdout
+                        , fs = fs
+                        }
+                      -- TODO Use Fs.File instead of Fs.Any
+                    , Fs.walkTree fs dir (Just "*.elm") Fs.Any
+                        |> Task.onError (\_ -> Task.succeed ( [], [] ))
+                        |> Task.andThen
+                            (\( files, _ ) ->
+                                files
+                                    |> List.map (\file -> reformatFile fs (pathJoin dir file))
+                                    |> Task.sequence
+                            )
+                        |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
+                    )
 
 
 pathJoin : Path -> Path -> Path
