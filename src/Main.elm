@@ -97,23 +97,7 @@ reformatInputs : FileSystem -> InputsAndOutput -> Task x (List Bool)
 reformatInputs fs inputsAndOutput =
     case inputsAndOutput of
         MultipleInputs paths ->
-            paths
-                |> List.map
-                    (\path ->
-                        if String.endsWith ".elm" path then
-                            Task.succeed [ path ]
-
-                        else
-                            findAllElmFiles fs path
-                    )
-                |> Task.sequence
-                |> Task.map (List.concat >> Set.fromList >> Set.toList)
-                |> Task.andThen
-                    (\files ->
-                        files
-                            |> List.map (\file -> reformatFile fs file)
-                            |> Task.sequence
-                    )
+            reformatMultipleInputs fs paths
 
         SingleInput { input, output } ->
             case input of
@@ -143,6 +127,27 @@ reformatInputs fs inputsAndOutput =
 
         FindElmJson ->
             Debug.todo "Find ElmJson"
+
+
+reformatMultipleInputs : FileSystem -> List Path -> Task x (List Bool)
+reformatMultipleInputs fs paths =
+    paths
+        |> List.map
+            (\path ->
+                if String.endsWith ".elm" path then
+                    Task.succeed [ path ]
+
+                else
+                    findAllElmFiles fs path
+            )
+        |> Task.sequence
+        |> Task.map (List.concat >> Set.fromList >> Set.toList)
+        |> Task.andThen
+            (\files ->
+                files
+                    |> List.map (\file -> reformatFile fs file)
+                    |> Task.sequence
+            )
 
 
 findAllElmFiles : FileSystem -> String -> Task x (List String)
