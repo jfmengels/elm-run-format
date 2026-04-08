@@ -1,30 +1,37 @@
 module Main exposing (main)
 
+import Capabilities exposing (Console)
 import Cli exposing (Env)
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
-import Fs exposing (FsError(..))
-import Task
+import Fs exposing (FileSystem, FsError(..))
+import Task exposing (Task)
 
 
-type Model
+type WrapperModel
     = Done
-    | Running { env : Env }
+    | Running Model
+
+
+type alias Model =
+    { stdout : Console
+    , fs : FileSystem
+    }
 
 
 type Msg
-    = FileRead Path (Result Fs.FsError String)
+    = FileWasReformatted Path (Result String ())
 
 
 type alias Path =
     String
 
 
-init : Env -> ( Model, Cmd Msg )
+init : Env -> ( WrapperModel, Cmd Msg )
 init env =
     case Fs.require env of
         Err _ ->
-            ( Done, Cli.println env.stderr (helpText env.programName) )
+            ( Done, Cli.println env.stdout (helpText env.programName) )
 
         Ok fs ->
             let
@@ -32,45 +39,62 @@ init env =
                 filePath =
                     "src/Main.elm"
             in
-            ( Running { env = env }
-            , Task.attempt (FileRead filePath) (Fs.readTextFile fs filePath)
+            ( Running
+                { stdout = env.stdout
+                , fs = fs
+                }
+            , reformatFile fs filePath
+                |> Task.attempt (FileWasReformatted filePath)
             )
 
 
-update : Msg -> Model -> ( Model, Cmd Msg )
-update msg model =
-    case ( msg, model ) of
-        ( FileRead filePath (Ok source), Running { env } ) ->
-            case ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source of
-                Just ast ->
-                    ( Done
-                    , Cmd.batch
-                        [ ast
+reformatFile : FileSystem -> String -> Task String ()
+reformatFile fs filePath =
+    Fs.readTextFile fs filePath
+        |> Task.mapError errorToString
+        |> Task.andThen
+            (\source ->
+                case ElmSyntaxParserLenient.run ElmSyntaxParserLenient.module_ source of
+                    Just ast ->
+                        ast
                             |> ElmSyntaxPrint.module_
                             |> ElmSyntaxPrint.toString
-                            |> Cli.println env.stdout
-                        , Cli.exit 0
-                        ]
-                    )
+                            |> Fs.writeTextFile fs filePath
+                            |> Task.mapError errorToString
 
-                Nothing ->
-                    ( Done
-                    , Cmd.batch
-                        [ Cli.println env.stderr ("Parsing error for " ++ filePath)
-                        , Cli.exit 1
-                        ]
-                    )
-
-        ( FileRead _ (Err err), Running { env } ) ->
-            ( Done
-            , Cmd.batch
-                [ Cli.println env.stderr (errorToString err)
-                , Cli.exit 1
-                ]
+                    Nothing ->
+                        Task.fail ("Could not parse " ++ filePath)
             )
 
-        _ ->
-            ( model, Cli.exit 1 )
+
+updateWrapper : Msg -> WrapperModel -> ( WrapperModel, Cmd Msg )
+updateWrapper msg wrapperModel =
+    case wrapperModel of
+        Done ->
+            ( wrapperModel, Cmd.none )
+
+        Running model ->
+            ( wrapperModel
+            , update msg model
+            )
+
+
+update : Msg -> Model -> Cmd Msg
+update msg model =
+    case msg of
+        FileWasReformatted filePath result ->
+            case result of
+                Ok () ->
+                    Cmd.batch
+                        [ Cli.println model.stdout (" - " ++ filePath)
+                        , Cli.exit 0
+                        ]
+
+                Err err ->
+                    Cmd.batch
+                        [ Cli.println model.stdout err
+                        , Cli.exit 1
+                        ]
 
 
 errorToString : FsError -> String
@@ -96,15 +120,15 @@ helpText progname =
         ]
 
 
-main : Cli.Program Model Msg
+main : Cli.Program WrapperModel Msg
 main =
     Cli.program
         { init = init
-        , update = update
+        , update = updateWrapper
         , subscriptions = subscriptions
         }
 
 
-subscriptions : Model -> Sub Msg
+subscriptions : WrapperModel -> Sub Msg
 subscriptions _ =
     Sub.none
