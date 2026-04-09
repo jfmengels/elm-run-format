@@ -1,4 +1,4 @@
-module Main exposing (main)
+module Main exposing (Model, Msg, main)
 
 import Array exposing (Array)
 import Capabilities exposing (Stdin)
@@ -358,19 +358,6 @@ update (Done success) =
          else
             1
         )
-
-
-errorToString : FsError -> String
-errorToString fsError =
-    case fsError of
-        NotFound path ->
-            "File not found: " ++ path
-
-        PermissionDenied ->
-            "Permission denied"
-
-        IoError msg ->
-            "Unknown error: " ++ msg
 
 
 helpText : String -> String
