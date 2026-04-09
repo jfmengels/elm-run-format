@@ -256,33 +256,37 @@ figureInputsAndOutput : Maybe Stdin -> Options -> Result String InputsAndOutput
 figureInputsAndOutput maybeStdin options =
     case options.output of
         Just _ ->
-            let
-                input : Result String Input
-                input =
-                    if options.readFromStdin then
-                        case maybeStdin of
-                            Just stdin ->
-                                Ok (FromStdin stdin)
+            if options.validate then
+                Err "Cannot use --output and --validate together"
 
-                            Nothing ->
-                                Err "Missing stdin permission"
+            else
+                let
+                    input : Result String Input
+                    input =
+                        if options.readFromStdin then
+                            case maybeStdin of
+                                Just stdin ->
+                                    Ok (FromStdin stdin)
 
-                    else
-                        case options.restArgs of
-                            [ path ] ->
-                                Ok (FromPath path)
+                                Nothing ->
+                                    Err "Missing stdin permission"
 
-                            [] ->
-                                Err "Missing input file"
+                        else
+                            case options.restArgs of
+                                [ path ] ->
+                                    Ok (FromPath path)
 
-                            _ ->
-                                Err "Too many input files"
-            in
-            Result.map
-                (\input_ ->
-                    SingleInput { input = input_, output = options.output }
-                )
-                input
+                                [] ->
+                                    Err "Missing input file"
+
+                                _ ->
+                                    Err "Too many input files"
+                in
+                Result.map
+                    (\input_ ->
+                        SingleInput { input = input_, output = options.output }
+                    )
+                    input
 
         Nothing ->
             if List.isEmpty options.restArgs then
