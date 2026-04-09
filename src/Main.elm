@@ -36,7 +36,7 @@ type alias Path =
     String
 
 
-type alias CliOptions =
+type alias Options =
     { output : Maybe String
     , validate : Bool
     , readFromStdin : Bool
@@ -44,15 +44,15 @@ type alias CliOptions =
     }
 
 
-programConfig : Program.Config CliOptions
+programConfig : Program.Config Options
 programConfig =
     Program.config
         |> Program.add optionsParser
 
 
-optionsParser : OptionsParser.OptionsParser CliOptions BuilderState.NoMoreOptions
+optionsParser : OptionsParser.OptionsParser Options BuilderState.NoMoreOptions
 optionsParser =
-    OptionsParser.build CliOptions
+    OptionsParser.build Options
         |> with (Option.optionalKeywordArg "output")
         |> with (Option.flag "validate")
         |> with (Option.flag "stdin")
@@ -262,7 +262,7 @@ type Input
     | FromPath Path
 
 
-figureInputsAndOutput : Maybe Stdin -> CliOptions -> Result String InputsAndOutput
+figureInputsAndOutput : Maybe Stdin -> Options -> Result String InputsAndOutput
 figureInputsAndOutput maybeStdin options =
     case options.output of
         Just _ ->
