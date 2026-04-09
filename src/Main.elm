@@ -1,7 +1,7 @@
 module Main exposing (main)
 
 import Array exposing (Array)
-import Capabilities exposing (Console, Stdin)
+import Capabilities exposing (Stdin)
 import Cli exposing (Env)
 import Cli.Option as Option
 import Cli.OptionsParser as OptionsParser exposing (with)
@@ -17,19 +17,8 @@ import Stdin
 import Task exposing (Task)
 
 
-type WrapperModel
-    = Done
-    | Running Model
-
-
-type alias Model =
-    { stdout : Console
-    , fs : FileSystem
-    }
-
-
 type Msg
-    = FileWasReformatted Bool
+    = Done Bool
 
 
 type alias Path =
@@ -60,17 +49,16 @@ optionsParser =
             (Option.restArgs "rest args")
 
 
-init : Env -> ( WrapperModel, Cmd Msg )
+init : Env -> Cmd Msg
 init env =
     case Fs.require env of
         Err _ ->
-            ( Done, Cli.println env.stderr (helpText env.programName) )
+            Cli.println env.stderr (helpText env.programName)
 
         Ok fs ->
             case Program.run programConfig ("" :: "" :: env.args) "1.0.0" Program.WithoutColor of
                 Program.SystemMessage exit message ->
-                    ( Done
-                    , Cmd.batch
+                    Cmd.batch
                         [ Cli.println env.stdout message
                         , case exit of
                             Program.Success ->
@@ -79,21 +67,15 @@ init env =
                             Program.Failure ->
                                 Cli.exit 1
                         ]
-                    )
 
                 Program.CustomMatch options ->
                     case figureInputsAndOutput env.stdin options of
                         Err error ->
-                            ( Done, Cli.println env.stderr error )
+                            Cli.println env.stderr error
 
                         Ok inputsAndOutput ->
-                            ( Running
-                                { stdout = env.stdout
-                                , fs = fs
-                                }
-                            , reformatInputs fs env.env inputsAndOutput
-                                |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
-                            )
+                            reformatInputs fs env.env inputsAndOutput
+                                |> Task.perform (\successes -> Done (List.all identity successes))
 
 
 reformatInputs : FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
@@ -367,29 +349,15 @@ parseAndFormat source =
             )
 
 
-updateWrapper : Msg -> WrapperModel -> ( WrapperModel, Cmd Msg )
-updateWrapper msg wrapperModel =
-    case wrapperModel of
-        Done ->
-            ( wrapperModel, Cmd.none )
+update : Msg -> Cmd Msg
+update (Done success) =
+    Cli.exit
+        (if success then
+            0
 
-        Running model ->
-            ( wrapperModel
-            , update msg model
-            )
-
-
-update : Msg -> Model -> Cmd Msg
-update msg _ =
-    case msg of
-        FileWasReformatted success ->
-            Cli.exit
-                (if success then
-                    0
-
-                 else
-                    1
-                )
+         else
+            1
+        )
 
 
 errorToString : FsError -> String
@@ -415,15 +383,14 @@ helpText progname =
         ]
 
 
-main : Cli.Program WrapperModel Msg
+type alias Model =
+    ()
+
+
+main : Cli.Program Model Msg
 main =
     Cli.program
-        { init = init
-        , update = updateWrapper
-        , subscriptions = subscriptions
+        { init = \env -> ( (), init env )
+        , update = \msg () -> ( (), update msg )
+        , subscriptions = \() -> Sub.none
         }
-
-
-subscriptions : WrapperModel -> Sub Msg
-subscriptions _ =
-    Sub.none
