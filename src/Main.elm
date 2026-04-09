@@ -104,9 +104,20 @@ reformatInputs fs env inputsAndOutput =
 
         SingleInput { input, output } ->
             case input of
-                FromPath file ->
-                    reformatFile fs file
+                FromPath filePath ->
+                    Fs.readTextFile fs filePath
+                        |> Task.andThen
+                            (\source ->
+                                case output of
+                                    Just outputPath ->
+                                        Fs.createDirectory fs (pathDirname outputPath)
+                                            |> Task.andThen (\() -> parseAndWrite fs outputPath source)
+
+                                    Nothing ->
+                                        parseAndWrite fs filePath source
+                            )
                         |> Task.map List.singleton
+                        |> Task.onError (\_ -> Task.succeed [ False ])
 
                 FromStdin stdin ->
                     Stdin.readAll stdin
@@ -295,6 +306,20 @@ pathJoin : Path -> Path -> Path
 pathJoin a b =
     -- TODO Use utilities provided by elm-run
     a ++ "/" ++ b
+
+
+pathDirname : Path -> Path
+pathDirname path =
+    -- TODO Use utilities provided by elm-run
+    case List.reverse (String.split "/" path) of
+        [] ->
+            ""
+
+        [ _ ] ->
+            "."
+
+        _ :: rest ->
+            String.join "/" (List.reverse rest)
 
 
 reformatFile : FileSystem -> Path -> Task x Bool
