@@ -1,11 +1,13 @@
 module Main exposing (main)
 
+import Array exposing (Array)
 import Capabilities exposing (Console, Stdin)
 import Cli exposing (Env)
 import Cli.Option as Option
 import Cli.OptionsParser as OptionsParser exposing (with)
 import Cli.OptionsParser.BuilderState as BuilderState
 import Cli.Program as Program
+import Dict exposing (Dict)
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
@@ -89,13 +91,13 @@ init env =
                                 { stdout = env.stdout
                                 , fs = fs
                                 }
-                            , reformatInputs fs inputsAndOutput
+                            , reformatInputs fs env.env inputsAndOutput
                                 |> Task.perform (\successes -> FileWasReformatted (List.all identity successes))
                             )
 
 
-reformatInputs : FileSystem -> InputsAndOutput -> Task x (List Bool)
-reformatInputs fs inputsAndOutput =
+reformatInputs : FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
+reformatInputs fs env inputsAndOutput =
     case inputsAndOutput of
         MultipleInputs paths ->
             reformatMultipleInputs fs paths
@@ -131,7 +133,7 @@ reformatInputs fs inputsAndOutput =
                         |> Task.map List.singleton
 
         FindElmJson ->
-            findElmJson fs
+            findElmJson fs env
                 |> Task.andThen
                     (\elmJsonPath ->
                         Fs.readTextFile fs elmJsonPath
@@ -149,10 +151,47 @@ reformatInputs fs inputsAndOutput =
                 |> Task.onError (\_ -> Task.succeed [ False ])
 
 
-findElmJson : FileSystem -> Task x String
-findElmJson fs =
-    -- TODO
-    Task.succeed "../elm.json"
+findElmJson : FileSystem -> Dict String String -> Task FsError Path
+findElmJson fs env =
+    getCwd fs env
+        |> Task.andThen
+            (\cwd ->
+                -- TODO Use `\` for Windows Support?
+                String.split "/" cwd
+                    |> Array.fromList
+                    |> findNearestElmJson fs
+            )
+
+
+getCwd : FileSystem -> Dict String String -> Task FsError Path
+getCwd fs env =
+    -- TODO Replace this by the following when fixed.
+    -- Fs.toSandboxRel fs path "."
+    case Dict.get "PWD" env of
+        Just path ->
+            Task.succeed path
+
+        Nothing ->
+            Task.fail (Fs.NotFound ".")
+
+
+findNearestElmJson : FileSystem -> Array String -> Task FsError Path
+findNearestElmJson fs pathSegments =
+    if Array.isEmpty pathSegments then
+        Task.fail (Fs.NotFound "")
+
+    else
+        let
+            path : String
+            path =
+                Array.push "elm.json" pathSegments |> Array.toList |> String.join "/"
+        in
+        Fs.stat fs path
+            |> Task.map (\_ -> path)
+            |> Task.onError
+                (\_ ->
+                    findNearestElmJson fs (Array.slice 0 -1 pathSegments)
+                )
 
 
 jsonDecoder : Path -> Decoder (List Path)
