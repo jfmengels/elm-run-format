@@ -134,7 +134,14 @@ reformatInputs fs env inputsAndOutput =
                                 (\elmJson ->
                                     case Decode.decodeString (jsonDecoder elmJsonPath) elmJson of
                                         Ok sourceDirectories ->
-                                            reformatMultipleInputs fs ("tests" :: sourceDirectories)
+                                            let
+                                                projectRootPath : Path
+                                                projectRootPath =
+                                                    pathDirname elmJsonPath
+                                            in
+                                            ("tests" :: sourceDirectories)
+                                                |> List.map (\path -> pathJoin projectRootPath path)
+                                                |> reformatMultipleInputs fs
 
                                         Err err ->
                                             -- TODO Print error?
@@ -153,6 +160,7 @@ findElmJson fs env =
                 String.split "/" cwd
                     |> Array.fromList
                     |> findNearestElmJson fs
+                    |> Task.map (\elmJsonPath -> relativeTo cwd elmJsonPath)
             )
 
 
@@ -302,6 +310,29 @@ pathDirname path =
 
         _ :: rest ->
             String.join "/" (List.reverse rest)
+
+
+relativeTo : Path -> Path -> Path
+relativeTo basePath targetPath =
+    relativeToHelp (String.split "/" basePath) (String.split "/" targetPath)
+
+
+relativeToHelp : List String -> List String -> Path
+relativeToHelp basePath targetPath =
+    case ( basePath, targetPath ) of
+        ( [], _ ) ->
+            String.join "/" targetPath
+
+        ( _, [] ) ->
+            List.map (\_ -> "..") basePath |> String.join "/"
+
+        ( base :: baseRest, target :: targetRest ) ->
+            if base == target then
+                relativeToHelp baseRest targetRest
+
+            else
+                (List.map (\_ -> "..") basePath ++ targetPath)
+                    |> String.join "/"
 
 
 reformatFile : FileSystem -> Path -> Task x Bool
