@@ -81,8 +81,8 @@ init env =
 reformatInputs : FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
 reformatInputs fs env inputsAndOutput =
     case inputsAndOutput of
-        MultipleInputs paths ->
-            reformatMultipleInputs fs paths
+        MultipleInputs options ->
+            reformatMultipleInputs fs options
 
         SingleInput { input, output } ->
             case input of
@@ -125,7 +125,7 @@ reformatInputs fs env inputsAndOutput =
                         |> Task.onError (\_ -> Task.succeed False)
                         |> Task.map List.singleton
 
-        FindElmJson ->
+        FindElmJson validate ->
             findElmJson fs env
                 |> Task.andThen
                     (\elmJsonPath ->
@@ -139,9 +139,12 @@ reformatInputs fs env inputsAndOutput =
                                                 projectRootPath =
                                                     pathDirname elmJsonPath
                                             in
-                                            ("tests" :: sourceDirectories)
-                                                |> List.map (\path -> pathJoin projectRootPath path)
-                                                |> reformatMultipleInputs fs
+                                            reformatMultipleInputs fs
+                                                { validate = validate
+                                                , paths =
+                                                    ("tests" :: sourceDirectories)
+                                                        |> List.map (\path -> pathJoin projectRootPath path)
+                                                }
 
                                         Err err ->
                                             -- TODO Print error?
@@ -212,8 +215,8 @@ jsonDecoder filePath =
             )
 
 
-reformatMultipleInputs : FileSystem -> List Path -> Task x (List Bool)
-reformatMultipleInputs fs paths =
+reformatMultipleInputs : FileSystem -> { validate : Bool, paths : List Path } -> Task x (List Bool)
+reformatMultipleInputs fs { validate, paths } =
     paths
         |> List.map
             (\path ->
@@ -228,7 +231,7 @@ reformatMultipleInputs fs paths =
         |> Task.andThen
             (\files ->
                 files
-                    |> List.map (\file -> reformatFile fs file)
+                    |> List.map (\file -> reformatFile fs validate file)
                     |> Task.sequence
             )
 
@@ -243,8 +246,8 @@ findAllElmFiles fs dir =
 
 type InputsAndOutput
     = SingleInput { input : Input, output : Maybe Path }
-    | MultipleInputs (List Path)
-    | FindElmJson
+    | MultipleInputs { validate : Bool, paths : List Path }
+    | FindElmJson Bool
 
 
 type Input
@@ -290,10 +293,10 @@ figureInputsAndOutput maybeStdin options =
 
         Nothing ->
             if List.isEmpty options.restArgs then
-                Ok FindElmJson
+                Ok (FindElmJson options.validate)
 
             else
-                Ok (MultipleInputs options.restArgs)
+                Ok (MultipleInputs { validate = options.validate, paths = options.restArgs })
 
 
 pathJoin : Path -> Path -> Path
@@ -339,10 +342,30 @@ relativeToHelp basePath targetPath =
                     |> String.join "/"
 
 
-reformatFile : FileSystem -> Path -> Task x Bool
-reformatFile fs filePath =
+reformatFile : FileSystem -> Bool -> Path -> Task x Bool
+reformatFile fs validate filePath =
     Fs.readTextFile fs filePath
-        |> Task.andThen (\source -> parseAndWrite fs filePath source)
+        |> Task.andThen
+            (\source ->
+                case parseAndFormat source of
+                    Just newSource ->
+                        if validate then
+                            if source == newSource then
+                                Task.succeed True
+
+                            else
+                                -- TODO Print error
+                                -- Cli.println ("File is not formatted: " ++ filePath)
+                                Task.succeed False
+
+                        else
+                            parseAndWrite fs filePath source
+
+                    Nothing ->
+                        -- TODO Print error
+                        -- Cli.println ("Could not parse " ++ filePath)
+                        Task.succeed False
+            )
         |> Task.onError (\_ -> Task.succeed False)
 
 
