@@ -1,7 +1,7 @@
 module Main exposing (Model, Msg, main)
 
 import Array exposing (Array)
-import Capabilities exposing (Stdin)
+import Capabilities exposing (Console, Stdin)
 import Cli exposing (Env)
 import Cli.Option as Option
 import Cli.OptionsParser as OptionsParser exposing (with)
@@ -11,8 +11,11 @@ import Dict exposing (Dict)
 import ElmSyntaxParserLenient
 import ElmSyntaxPrint
 import Fs exposing (FileSystem, FsError(..))
+import Fs.Error
+import Fs.Location as Location exposing (Dir)
+import Fs.Path as Path
+import Fs.Walk as Walk
 import Json.Decode as Decode exposing (Decoder)
-import Set
 import Stdin
 import Task exposing (Task)
 
@@ -74,29 +77,29 @@ init env =
                             Cli.println env.stderr error
 
                         Ok inputsAndOutput ->
-                            reformatInputs fs env.env inputsAndOutput
+                            reformatInputs env.stdout fs env.env inputsAndOutput
                                 |> Task.perform (\successes -> Done (List.all identity successes))
 
 
-reformatInputs : FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
-reformatInputs fs env inputsAndOutput =
+reformatInputs : Console -> FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
+reformatInputs stdout fs env inputsAndOutput =
     case inputsAndOutput of
         MultipleInputs options ->
-            reformatMultipleInputs fs options
+            reformatMultipleInputs stdout fs options
 
         SingleInput { input, output } ->
             case input of
                 FromPath filePath ->
-                    Fs.readTextFile fs filePath
+                    Fs.readTextFile fs (Location.file filePath)
                         |> Task.andThen
                             (\source ->
                                 case output of
                                     Just outputPath ->
-                                        Fs.createDirectory fs (pathDirname outputPath)
-                                            |> Task.andThen (\() -> parseAndWrite fs outputPath source)
+                                        Fs.createDirectory fs (Location.dir (pathDirname outputPath))
+                                            |> Task.andThen (\() -> parseAndWrite stdout fs (Location.file outputPath) source)
 
                                     Nothing ->
-                                        parseAndWrite fs filePath source
+                                        parseAndWrite stdout fs (Location.file filePath) source
                             )
                         |> Task.map List.singleton
                         |> Task.onError (\_ -> Task.succeed [ False ])
@@ -113,14 +116,12 @@ reformatInputs fs env inputsAndOutput =
                                     Just source ->
                                         case output of
                                             Nothing ->
-                                                let
-                                                    _ =
-                                                        Debug.log "TO STDOUT" output
-                                                in
-                                                Debug.todo "Print newSource to stdout"
+                                                Cli.printlnTask stdout source
+                                                    |> Task.map (\_ -> True)
+                                                    |> Task.mapError never
 
                                             Just outputFile ->
-                                                writeFile fs outputFile source
+                                                writeFile stdout fs (Location.file outputFile) source
                             )
                         |> Task.onError (\_ -> Task.succeed False)
                         |> Task.map List.singleton
@@ -129,7 +130,7 @@ reformatInputs fs env inputsAndOutput =
             findElmJson fs env
                 |> Task.andThen
                     (\elmJsonPath ->
-                        Fs.readTextFile fs elmJsonPath
+                        Fs.readTextFile fs (Location.file elmJsonPath)
                             |> Task.andThen
                                 (\elmJson ->
                                     case Decode.decodeString (jsonDecoder elmJsonPath) elmJson of
@@ -139,7 +140,8 @@ reformatInputs fs env inputsAndOutput =
                                                 projectRootPath =
                                                     pathDirname elmJsonPath
                                             in
-                                            reformatMultipleInputs fs
+                                            reformatMultipleInputs stdout
+                                                fs
                                                 { validate = validate
                                                 , paths =
                                                     ("tests" :: sourceDirectories)
@@ -176,13 +178,13 @@ getCwd fs env =
             Task.succeed path
 
         Nothing ->
-            Task.fail (Fs.NotFound ".")
+            Task.fail (FsError Fs.Error.ENOENT (Path.fromString "."))
 
 
 findNearestElmJson : FileSystem -> Array String -> Task FsError Path
 findNearestElmJson fs pathSegments =
     if Array.isEmpty pathSegments then
-        Task.fail (Fs.NotFound "")
+        Task.fail (FsError Fs.Error.ENOENT (Path.fromString "."))
 
     else
         let
@@ -190,7 +192,7 @@ findNearestElmJson fs pathSegments =
             path =
                 Array.push "elm.json" pathSegments |> Array.toList |> String.join "/"
         in
-        Fs.stat fs path
+        Fs.stat fs (Location.fromFile (Location.file path))
             |> Task.map (\_ -> path)
             |> Task.onError
                 (\_ ->
@@ -215,32 +217,45 @@ jsonDecoder filePath =
             )
 
 
-reformatMultipleInputs : FileSystem -> { validate : Bool, paths : List Path } -> Task x (List Bool)
-reformatMultipleInputs fs { validate, paths } =
+reformatMultipleInputs : Console -> FileSystem -> { validate : Bool, paths : List Path } -> Task x (List Bool)
+reformatMultipleInputs stdout fs { validate, paths } =
     paths
         |> List.map
             (\path ->
                 if String.endsWith ".elm" path then
-                    Task.succeed [ path ]
+                    reformatFile stdout fs validate (Location.file path)
+                        |> Task.map List.singleton
 
                 else
-                    findAllElmFiles fs path
+                    findAllElmFiles stdout fs validate (Location.dir path)
             )
         |> Task.sequence
-        |> Task.map (List.concat >> Set.fromList >> Set.toList)
-        |> Task.andThen
-            (\files ->
-                files
-                    |> List.map (\file -> reformatFile fs validate file)
-                    |> Task.sequence
-            )
+        |> Task.map List.concat
 
 
-findAllElmFiles : FileSystem -> String -> Task x (List String)
-findAllElmFiles fs dir =
-    Fs.walkTree fs dir (Just "*.elm") Fs.Any
-        -- TODO Remove String.dropLeft when Fs.walkTree changes
-        |> Task.map (\( paths, _ ) -> List.map (\p -> pathJoin dir (String.dropLeft 2 p)) paths)
+findAllElmFiles : Console -> FileSystem -> Bool -> Dir -> Task x (List Bool)
+findAllElmFiles stdout fs validate dir =
+    Walk.foldM fs
+        dir
+        { maxDepth = -1
+        , batchSize = 256
+        , kind = Fs.File
+        , pattern = Just "*.elm"
+        }
+        (\entry results ->
+            case Location.toFile entry.location of
+                Just file_ ->
+                    reformatFile stdout fs validate file_
+                        |> Task.map
+                            (\result ->
+                                Walk.Continue (result :: results)
+                            )
+
+                Nothing ->
+                    Task.succeed (Walk.Continue results)
+        )
+        []
+        |> Task.map .result
         |> Task.onError (\_ -> Task.succeed [])
 
 
@@ -342,8 +357,8 @@ relativeToHelp basePath targetPath =
                     |> String.join "/"
 
 
-reformatFile : FileSystem -> Bool -> Path -> Task x Bool
-reformatFile fs validate filePath =
+reformatFile : Console -> FileSystem -> Bool -> Location.File -> Task x Bool
+reformatFile stdout fs validate filePath =
     Fs.readTextFile fs filePath
         |> Task.andThen
             (\source ->
@@ -359,7 +374,7 @@ reformatFile fs validate filePath =
                                 Task.succeed False
 
                         else
-                            parseAndWrite fs filePath source
+                            writeFile stdout fs filePath newSource
 
                     Nothing ->
                         -- TODO Print error
@@ -369,11 +384,11 @@ reformatFile fs validate filePath =
         |> Task.onError (\_ -> Task.succeed False)
 
 
-parseAndWrite : FileSystem -> Path -> String -> Task x Bool
-parseAndWrite fs filePath source =
+parseAndWrite : Console -> FileSystem -> Location.File -> String -> Task x Bool
+parseAndWrite stdout fs filePath source =
     case parseAndFormat source of
         Just newSource ->
-            writeFile fs filePath newSource
+            writeFile stdout fs filePath newSource
 
         Nothing ->
             -- TODO Print error
@@ -381,19 +396,16 @@ parseAndWrite fs filePath source =
             Task.succeed False
 
 
-writeFile : FileSystem -> String -> String -> Task x Bool
-writeFile fs filePath source =
+writeFile : Console -> FileSystem -> Location.File -> String -> Task x Bool
+writeFile stdout fs filePath source =
     Fs.writeTextFile fs filePath source
-        -- TODO Print success after write
-        |> Task.map
+        |> Task.andThen
             (\_ ->
-                let
-                    _ =
-                        Debug.log "Reformatted" filePath
-                in
-                True
+                Cli.printlnTask stdout ("Reformatted: " ++ Location.display (Location.fromFile filePath))
+                    |> Task.map (\_ -> True)
+                    |> Task.onError (\_ -> Task.succeed False)
             )
-        |> Task.onError (\_ -> Task.succeed False)
+        |> Task.onError (Debug.toString >> (++) "----" >> (++) (Debug.toString filePath) >> Debug.todo)
 
 
 parseAndFormat : String -> Maybe String
@@ -407,15 +419,24 @@ parseAndFormat source =
             )
 
 
-update : Msg -> Cmd Msg
-update (Done success) =
-    Cli.exit
-        (if success then
-            0
+update : Model -> Msg -> Cmd Msg
+update stdout (Done success) =
+    Cmd.batch
+        [ Cli.println stdout
+            (if success then
+                "0"
 
-         else
-            1
-        )
+             else
+                "1"
+            )
+        , Cli.exit
+            (if success then
+                0
+
+             else
+                1
+            )
+        ]
 
 
 helpText : String -> String
@@ -429,13 +450,13 @@ helpText progname =
 
 
 type alias Model =
-    ()
+    Console
 
 
 main : Cli.Program Model Msg
 main =
     Cli.program
-        { init = \env -> ( (), init env )
-        , update = \msg () -> ( (), update msg )
-        , subscriptions = \() -> Sub.none
+        { init = \env -> ( env.stdout, init env )
+        , update = \msg model -> ( model, update model msg )
+        , subscriptions = \_ -> Sub.none
         }
