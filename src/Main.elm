@@ -1,4 +1,4 @@
-module Main exposing (Model, Msg, main)
+module Main exposing (Msg, main)
 
 import Array exposing (Array)
 import Capabilities exposing (Console, Stdin)
@@ -52,7 +52,7 @@ optionsParser =
             (Option.restArgs "rest args")
 
 
-init : Env -> Cmd Msg
+init : Env -> Cmd { exitCode : Int }
 init env =
     case Fs.require env of
         Err _ ->
@@ -78,7 +78,14 @@ init env =
 
                         Ok inputsAndOutput ->
                             reformatInputs env.stdout fs env.env inputsAndOutput
-                                |> Task.perform (\successes -> Done (List.all identity successes))
+                                |> Task.perform
+                                    (\successes ->
+                                        if List.all identity successes then
+                                            { exitCode = 0 }
+
+                                        else
+                                            { exitCode = 1 }
+                                    )
 
 
 reformatInputs : Console -> FileSystem -> Dict String String -> InputsAndOutput -> Task x (List Bool)
@@ -419,24 +426,15 @@ parseAndFormat source =
             )
 
 
-update : Model -> Msg -> Cmd Msg
-update stdout (Done success) =
-    Cmd.batch
-        [ Cli.println stdout
-            (if success then
-                "0"
+update : Msg -> Cmd Msg
+update (Done success) =
+    Cli.exit
+        (if success then
+            0
 
-             else
-                "1"
-            )
-        , Cli.exit
-            (if success then
-                0
-
-             else
-                1
-            )
-        ]
+         else
+            1
+        )
 
 
 helpText : String -> String
@@ -449,14 +447,10 @@ helpText progname =
         ]
 
 
-type alias Model =
-    Console
-
-
-main : Cli.Program Model Msg
+main : Cli.Program () { exitCode : Int }
 main =
     Cli.program
-        { init = \env -> ( env.stdout, init env )
-        , update = \msg model -> ( model, update model msg )
-        , subscriptions = \_ -> Sub.none
+        { init = \env -> ( (), init env )
+        , update = \{ exitCode } () -> ( (), Cli.exit exitCode )
+        , subscriptions = always Sub.none
         }
